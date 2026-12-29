@@ -125,3 +125,26 @@ def test_gradient_matches_separate_r_and_t(tmp_path, copy_inputs):
     st = (t + t.conj().swapaxes(2, 3)) / (2j)
     expected = 4 / wann.nk * np.einsum("b,kbmn->kmn", wann.wb, ar - st)
     np.testing.assert_allclose(wann.calc_dw(), expected, atol=1e-13, rtol=1e-12)
+
+
+def test_reuse_direction_in_line_search(tmp_path, copy_inputs, monkeypatch):
+    wann = _ready("diamond", tmp_path, copy_inputs)
+    d = _random_tangent(wann.Umat.shape, 7)
+    eig = np.linalg.eigh(1j * d)
+    for a in (-0.2, 0., 0.5, 1.):
+        _, u, _ = wann._omega_along(d, a, eig)
+        np.testing.assert_allclose(u, wann.Umat @ wann.calc_expdw(a * d), atol=1e-13)
+
+    calls = []
+    eigh = np.linalg.eigh
+
+    def counted(x):
+        calls.append(x.shape)
+        return eigh(x)
+
+    monkeypatch.setattr(np.linalg, "eigh", counted)
+    # A negative target forces backtracking, even after a parabolic trial.
+    assert wann._parabolic_step(d, -1., -1.) is None
+    assert calls == [d.shape]
+    assert wann._armijo_step(-d, -1., -1.) is None
+    assert calls == [d.shape, d.shape]

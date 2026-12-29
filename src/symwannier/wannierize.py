@@ -1089,10 +1089,14 @@ class Wannierize:
         ndarray, shape (nk, num_wann, num_wann)
             Unitary matrices exp(dW(k)).
         """
-        e, v = np.linalg.eigh(1j*dw)
-        exp_e = np.exp(-1j * e)  # (nk, num_wann)
-        expdw = np.einsum("kab,kb,kcb->kac", v, exp_e, np.conj(v), optimize=True)
-        return expdw
+        return self._exp_from_eigh(np.linalg.eigh(1j * dw), 1.0)
+
+    @staticmethod
+    def _exp_from_eigh(eig, step):
+        """Use the same eigenvectors for every trial along one direction."""
+        e, v = eig
+        phases = np.exp((-1j * step) * e)
+        return (v * phases[:, None, :]) @ v.conj().swapaxes(1, 2)
 
     def _ip(self, a, b):
         """<A,B> = sum_k Re Tr(A_k^dagger B_k), over the whole mesh."""
@@ -1118,9 +1122,11 @@ class Wannierize:
             return d
         return self._tangent_symmetrizer(d)
 
-    def _omega_along(self, d, a):
+    def _omega_along(self, d, a, eig=None):
         """Omega at Umat exp(a d), with the rotations and overlaps it is evaluated at."""
-        umat = np.einsum("kmn, knl->kml", self.Umat, self.calc_expdw(a * d), optimize=True)
+        if eig is None:
+            eig = np.linalg.eigh(1j * d)
+        umat = self.Umat @ self._exp_from_eigh(eig, a)
         mmn = self.update_Mmn_by_Umat(self.mmn1, umat)
         return self.calc_omega(mmn), umat, mmn
 
@@ -1128,12 +1134,13 @@ class Wannierize:
         """wannier90's line search: Omega at a trial step, then the minimum of the
         parabola through Omega(0), its slope and that value. Returns
         (omega, umat, mmn, step) of the best point found, or None."""
+        eig = np.linalg.eigh(1j * d)
         a_t = self._trial_step
-        om_t, u_t, m_t = self._omega_along(d, a_t)
+        om_t, u_t, m_t = self._omega_along(d, a_t, eig)
         curv = 2 * (om_t - omega - slope * a_t) / a_t**2
         if curv > 0:
             a = -slope / curv
-            om, u, m = self._omega_along(d, a)
+            om, u, m = self._omega_along(d, a, eig)
             if om < min(omega, om_t):
                 self._trial_step = a
                 return om, u, m, a
@@ -1142,7 +1149,7 @@ class Wannierize:
         a = a_t
         for _ in range(30):
             a *= 0.5
-            om, u, m = self._omega_along(d, a)
+            om, u, m = self._omega_along(d, a, eig)
             if om < omega:
                 self._trial_step = a
                 return om, u, m, a
@@ -1151,9 +1158,10 @@ class Wannierize:
     def _armijo_step(self, d, omega, slope):
         """Quasi-Newton step 1, backtracking along a parabola until Omega falls
         enough. Returns (omega, umat, mmn, step), or None."""
+        eig = np.linalg.eigh(1j * d)
         a = 1.0
         while a > 1e-6:
-            om, u, m = self._omega_along(d, a)
+            om, u, m = self._omega_along(d, a, eig)
             if om <= omega + 1e-4 * a * slope:
                 return om, u, m, a
             a = max(0.1 * a, min(0.5 * a, -slope * a * a / (2 * (om - omega - slope * a))))
