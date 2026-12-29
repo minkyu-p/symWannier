@@ -148,3 +148,22 @@ def test_projection_symmetry_composes_with_nnkp_centres(test_data_dir):
     for a in little:
         for b in little:
             assert min(np.abs(act(a, act(b, x)) - act(c, x)).max() for c in little) < 1e-12
+
+
+def test_neighbours_match_scalar_search():
+    sym = Sym.__new__(Sym)
+    # Shifted, permuted grid, including points across a reciprocal cell boundary.
+    sym.full_kpoints = np.array([[0.5, 0, 0], [-1/6, 0, 0], [1/6, 0, 0]])
+    bvecs = np.array([[1/3, 0, 0], [-1/3, 0, 0]])
+    k = sym.full_kpoints.round(8) + [1, 0, 0]
+    expected = [[sym.search_ik_full(q+b) for b in bvecs] for q in k]
+    np.testing.assert_array_equal(sym.neighbours(k, bvecs), expected)
+    with pytest.raises(ValueError, match="not in the full k-mesh"):
+        sym.neighbours(k, bvecs + [1e-3, 0, 0])
+
+
+def test_neighbours_fall_back_on_ambiguous_mesh():
+    sym = Sym.__new__(Sym)
+    sym.full_kpoints = np.array([[0., 0, 0], [1., 0, 0]])
+    # The general search chooses the first periodic image.
+    np.testing.assert_array_equal(sym.neighbours(sym.full_kpoints, np.zeros((1, 3))), [[0], [0]])

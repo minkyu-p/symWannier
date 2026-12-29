@@ -705,8 +705,8 @@ def test_irreducible_overlaps_expanded_if_not_their_own(test_data_dir, tmp_path,
     assert lazy.irr_overlaps() is lazy.mmn_irr
     orig = mmn_module.irr_link
 
-    def link(sym_, nnkp_, bvec_equiv, ikf, ibf):
-        lk = orig(sym_, nnkp_, bvec_equiv, ikf, ibf)
+    def link(sym_, nnkp_, bvec_equiv, ikf, ibf, neighbours=None):
+        lk = orig(sym_, nnkp_, bvec_equiv, ikf, ibf, neighbours)
         if ikf == sym_.iks2ik[-1] and ibf == 1:
             lk["phase"] = -lk["phase"]
         return lk

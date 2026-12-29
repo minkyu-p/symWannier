@@ -33,7 +33,6 @@ import numpy as np
 import scipy.optimize
 from scipy.sparse import csc_matrix
 
-from symwannier.mmn import irr_link
 
 
 def _dag(a):
@@ -622,7 +621,7 @@ class Variational:
         w, sym = self.w, self.w.sym
         nb, nw = w.nnkp.nb, self.nw
         Rmat, Rshift, _ = w.amn.projection_sym_mat()
-        bvec_equiv = sym.kpoint_equiv_info(w.nnkp.bvec_crys)
+        reader = w._mmn_reader
         rot, rinv, thinv, tinv = {}, {}, {}, {}
 
         def tr(isym, k, inverse=False):
@@ -647,7 +646,7 @@ class Variational:
         scal = np.zeros([self.nk, nb], dtype=complex)
         for ikf in range(self.nk):
             for ibf in range(nb):
-                lk = irr_link(sym, w.nnkp, bvec_equiv, ikf, ibf)
+                lk = reader.irr_link(ikf, ibf)
                 if lk["ikbf"] != w.kb2k[ikf, ibf]:
                     raise ValueError("inconsistent k+b at k-point {}".format(ikf + 1))
                 key = (lk["isym"], sym.equiv[lk["ikbi"]])

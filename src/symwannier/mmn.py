@@ -18,7 +18,7 @@ def _ranges(numbers):
     return ", ".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in runs)
 
 
-def irr_link(sym, nnkp, bvec_equiv, ikf, ibf):
+def irr_link(sym, nnkp, bvec_equiv, ikf, ibf, neighbours=None):
     """The IBZ link from which the overlap of the full-mesh link (kf, bf) is built.
 
     M(kf,bf) = C_f[ M(ki,bi) C_b[d(h, kb)] factor ] phase, where ki is the
@@ -32,6 +32,8 @@ def irr_link(sym, nnkp, bvec_equiv, ikf, ibf):
     ----------
     bvec_equiv : ndarray
         ``sym.kpoint_equiv_info(nnkp.bvec_crys)``.
+    neighbours : pair of arrays, optional
+        Full-mesh neighbour indices for irreducible and full starting points.
 
     Returns
     -------
@@ -48,8 +50,12 @@ def irr_link(sym, nnkp, bvec_equiv, ikf, ibf):
     ## s[isym] . bvec[ibi] ~= bvec[ bvec_equiv[ibf,isym1] ]  i.e. S.bi = bf
     ibi = bvec_equiv[ibf, isym1]
     bi = nnkp.bvec_crys[ibi]
-    ikbi = sym.search_ik_full(ki + bi)
-    ikbf = sym.search_ik_full(kf + bf)
+    if neighbours is None:
+        ikbi = sym.search_ik_full(ki + bi)
+        ikbf = sym.search_ik_full(kf + bf)
+    else:
+        irr, full = neighbours
+        ikbi, ikbf = irr[iki, ibi], full[ikf, ibf]
     isym2 = sym.equiv_sym[ikbi]
     isym3 = sym.equiv_sym[ikbf]
     # g[isym2]^-1 g[isym1]^-1 g[isym3] = s[isym,:,:], ft[isym,:,:] + tdiff
@@ -270,6 +276,10 @@ class Mmn:
         self.log.warning("%s", "\n".join(lines))
         return n_bands, e_max
 
+    def irr_link(self, ikf, ibf):
+        """Link to the irreducible overlap, using the precomputed neighbour tables."""
+        return irr_link(self.sym, self.nnkp, self._bvec_equiv, ikf, ibf, self._neighbours)
+
     def expand(self, iks, ibs=None):
         """Overlaps of k-points of the full mesh, built from the irreducible ones.
 
@@ -290,7 +300,7 @@ class Mmn:
         mmn = np.zeros([len(iks), len(ibs), self.num_bands, self.num_bands], dtype=complex)
         for il, ikf in enumerate(iks):
             for jb, ibf in enumerate(ibs):
-                lk = irr_link(self.sym, self.nnkp, self._bvec_equiv, ikf, ibf)
+                lk = self.irr_link(ikf, ibf)
                 iki, ibi, isym = lk["iki"], lk["ibi"], lk["isym"]
                 ikbi_eq = self.sym.equiv[lk["ikbi"]]
 
@@ -299,7 +309,6 @@ class Mmn:
                     print(lk["ikbi"])
                     print(ikbi_eq)
 
-                assert lk["ikbf"] == self.kb2k[ikf,ibf]
                 if lk["conj_b"]:
                     mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], np.conj(d), optimize=True) * lk["factor"]
                 else:
@@ -325,7 +334,7 @@ class Mmn:
         sym = self.sym
         for iks, ikf in enumerate(sym.iks2ik):
             for ibf in range(self.nb):
-                lk = irr_link(sym, self.nnkp, self._bvec_equiv, ikf, ibf)
+                lk = self.irr_link(ikf, ibf)
                 h = lk["isym"]
                 d = sym.repmat[sym.equiv[lk["ikbi"]], h]
                 if not (lk["iki"] == iks and lk["ibi"] == ibf and not lk["conj_f"]
@@ -475,9 +484,11 @@ class Mmn:
         else:
             self.mmn_irr = self.mmn   # M(ki, b) of the irreducible k-points
             self._bvec_equiv = self.sym.kpoint_equiv_info(self.nnkp.bvec_crys)
-            for ikf, kf in enumerate(self.sym.full_kpoints):
-                for ibf, bf in enumerate(self.nnkp.bvec_crys):
-                    self.kb2k[ikf,ibf] = self.sym.search_ik_full(kf + bf)
+            # Keep both lists: the .isym and .nnkp coordinates can differ by G
+            # and have different rounding, even for the same irreducible point.
+            self.kb2k = self.sym.neighbours(self.sym.full_kpoints, self.nnkp.bvec_crys)
+            irr = self.sym.neighbours(self.sym.irr_kpoints, self.nnkp.bvec_crys)
+            self._neighbours = irr, self.kb2k
             if expand:
                 self.mmn = self.expand(range(self.kd.k0, self.kd.k1))
                 self.mmn_irr = None
