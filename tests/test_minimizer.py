@@ -148,3 +148,15 @@ def test_reuse_direction_in_line_search(tmp_path, copy_inputs, monkeypatch):
     assert calls == [d.shape]
     assert wann._armijo_step(-d, -1., -1.) is None
     assert calls == [d.shape, d.shape]
+
+
+def test_accepted_trial_recovers_full_overlap(tmp_path, copy_inputs):
+    wann = _ready("GaAs", tmp_path, copy_inputs)
+    d = _random_tangent(wann.Umat.shape, 43)
+    omega, u, m = wann._omega_along(d, 1.)
+    # Negative curvature and an improved trial make the trial itself the step.
+    value, umat, mmn, step = wann._parabolic_step(d, omega + 10., -1.)
+    assert step == 1.
+    assert value == pytest.approx(omega, abs=1e-12)
+    np.testing.assert_allclose(umat, u, atol=1e-13)
+    np.testing.assert_allclose(mmn, m, atol=1e-13)

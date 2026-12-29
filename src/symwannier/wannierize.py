@@ -999,8 +999,11 @@ class Wannierize:
             Total spread Omega (sum of individual spreads).
         """
         self.log.debug(f"calc_omega: mmn.shape={mmn.shape}")
+        return self._omega_from_diagonal(np.einsum("kbnn->kbn", mmn, optimize=True))
+
+    def _omega_from_diagonal(self, mnn):
         # Cache for reuse in calc_omega_detail and calc_dw
-        self._cached_mnn = np.einsum("kbnn->kbn", mmn, optimize=True)
+        self._cached_mnn = mnn
         self._assert_nonzero_mnn(self._cached_mnn, "calc_omega")
         self._cached_imlnmnn = self._imln_mnn(self._cached_mnn)
         self._cached_r = -1/self.nk * self.kd.sum(np.einsum("b,ba,kbn->na", self.wb, self.bvec, self._cached_imlnmnn, optimize=True))
@@ -1144,7 +1147,17 @@ class Wannierize:
         (omega, umat, mmn, step) of the best point found, or None."""
         eig = np.linalg.eigh(1j * d)
         a_t = self._trial_step
-        om_t, u_t, m_t = self._omega_along(d, a_t, eig)
+        if self.kd.serial:
+            # Only the diagonal enters the trial spread. Defer the full
+            # overlap until acceptance, unless that could repeat an MPI fetch.
+            u_t = self.Umat @ self._exp_from_eigh(eig, a_t)
+            left = u_t.conj().swapaxes(1, 2)[:, None] @ self.mmn1
+            diagonal = np.einsum("kbnp,kbpn->kbn", left, self._kb_plan.fetch(u_t))
+            del left
+            om_t = self._omega_from_diagonal(diagonal)
+            m_t = None
+        else:
+            om_t, u_t, m_t = self._omega_along(d, a_t, eig)
         curv = 2 * (om_t - omega - slope * a_t) / a_t**2
         if curv > 0:
             a = -slope / curv
@@ -1153,6 +1166,8 @@ class Wannierize:
                 self._trial_step = a
                 return om, u, m, a
         if om_t < omega:
+            if m_t is None:
+                m_t = self.update_Mmn_by_Umat(self.mmn1, u_t)
             return om_t, u_t, m_t, a_t
         a = a_t
         for _ in range(30):
