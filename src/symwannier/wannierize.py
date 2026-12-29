@@ -1823,33 +1823,22 @@ class Wannierize:
             fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in self.ndegen]), 75, drop_whitespace=False))
             fp.write("\n")
             #
-            # write <0n|H|Rm>
-            #
-            for irpts in range(len(self.ndegen)):
-                fp.write("\n")
-                fp.write("".join( "{:5d}".format(x) for x in self.irvec[irpts,:] ))
-                fp.write("\n")
-                for i, j in itertools.product( range(self.num_wann), repeat=2 ):
-                    line = "{:5d}{:5d}  ".format(j+1, i+1)
-                    if self.prec:
-                        line += " {:22.15e} {:22.15e}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    else:
-                        line += " {:15.8e} {:15.8e}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-                    fp.write(line + "\n")
-            #
-            # write <0n|r|Rm>
-            #
-            for irpts in range(len(self.ndegen)):
-                fp.write("\n")
-                fp.write("".join( "{:5d}".format(x) for x in self.irvec[irpts,:] ))
-                fp.write("\n")
-                for i, j in itertools.product( range(self.num_wann), repeat=2 ):
-                    line = "{:5d}{:5d}  ".format(j+1, i+1)
-                    if i == j:
-                        line += "".join([" {:15.8e} {:15.8e}".format(x.real, x.imag) for x in rr[:,i,irpts]])
-                    else:
-                        line += "".join([" {:15.8e} {:15.8e}".format(x.real, x.imag) for x in rr2[:,j,i,irpts]])
-                    fp.write(line + "\n")
+            # Keep the Wannier90 order, with the row index changing fastest.
+            pairs = [(i, j, "%5d%5d  " % (j+1, i+1))
+                     for i in range(self.num_wann) for j in range(self.num_wann)]
+            hfmt = " %22.15e %22.15e" if self.prec else " %15.8e %15.8e"
+            rfmt = " %15.8e %15.8e" * 3
+            rprefix = ["\n%5d%5d%5d\n" % tuple(vec) for vec in self.irvec]
+            for irpts, prefix in enumerate(rprefix):
+                fp.write(prefix)
+                for i, j, indices in pairs:
+                    z = ham_r[j, i, irpts]
+                    fp.write(indices + hfmt % (z.real, z.imag) + "\n")
+            for irpts, prefix in enumerate(rprefix):
+                fp.write(prefix)
+                for i, j, indices in pairs:
+                    x, y, z = rr[:, i, irpts] if i == j else rr2[:, j, i, irpts]
+                    fp.write(indices + rfmt % (x.real, x.imag, y.real, y.imag, z.real, z.imag) + "\n")
 
     def write_xyz(self):
         """Write prefix_centres.xyz as wannier90's write_xyz = .true.
@@ -2118,15 +2107,13 @@ def write_hr_file(fp, header, ham_r, irvec, ndegen, prec):
     fp.write("{:12d}\n{:12d}\n".format(num_wann, len(ndegen)))
     fp.write(textwrap.fill("".join(["{:5d}".format(x) for x in ndegen]), 75, drop_whitespace=False))
     fp.write("\n")
-    for irpts in range(len(ndegen)):
-        for i, j in itertools.product( range(num_wann), repeat=2 ):
-            line = "".join( "{:5d}".format(x) for x in irvec[irpts,:] )
-            line += "{:5d}{:5d}".format(j+1, i+1)
-            if prec:
-                line += "{:20.15f}{:20.15f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-            else:
-                line += "{:12.6f}{:12.6f}".format(ham_r[j,i,irpts].real, ham_r[j,i,irpts].imag)
-            fp.write(line + "\n")
+    pairs = [(i, j, "%5d%5d" % (j+1, i+1)) for i in range(num_wann) for j in range(num_wann)]
+    fmt = "%20.15f%20.15f" if prec else "%12.6f%12.6f"
+    for irpts, vec in enumerate(irvec):
+        prefix = "%5d%5d%5d" % tuple(vec)
+        for i, j, indices in pairs:
+            z = ham_r[j, i, irpts]
+            fp.write(prefix + indices + fmt % (z.real, z.imag) + "\n")
 
 
 def _ws_shifts(irvec, centres, a, mp_grid, size, tol, chunk=200000):
