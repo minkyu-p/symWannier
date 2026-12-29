@@ -112,3 +112,16 @@ def test_only_site_symmetry_constrains_the_directions(tmp_path, copy_inputs):
     assert not wann.lsite_sym
     d = _random_tangent(wann.Umat.shape[:1] + (wann.num_wann, wann.num_wann), 2)
     assert wann._symmetrize_tangent(d) is d
+
+
+def test_gradient_matches_separate_r_and_t(tmp_path, copy_inputs):
+    wann = _ready("GaAs", tmp_path, copy_inputs)
+    wann.calc_omega(wann.mmn)
+    diag = wann.mmn.diagonal(axis1=2, axis2=3)
+    q = wann._imln_mnn(diag) + (wann.bvec @ wann.r.T)[None, :, :]
+    r = wann.mmn * diag.conj()[:, :, None, :]
+    t = wann.mmn * (q / diag)[:, :, None, :]
+    ar = (r - r.conj().swapaxes(2, 3)) / 2
+    st = (t + t.conj().swapaxes(2, 3)) / (2j)
+    expected = 4 / wann.nk * np.einsum("b,kbmn->kmn", wann.wb, ar - st)
+    np.testing.assert_allclose(wann.calc_dw(), expected, atol=1e-13, rtol=1e-12)

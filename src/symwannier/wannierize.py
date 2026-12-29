@@ -1060,14 +1060,12 @@ class Wannierize:
             imlnmnn = self._imln_mnn(mnn)
             r = -1/self.nk * self.kd.sum(np.einsum("b,ba,kbn->na", self.wb, self.bvec, imlnmnn, optimize=True))
         
-        Rmn = np.einsum("kbmn,kbn->kbmn", self.mmn, np.conj(mnn), optimize=True)  # R1_Eq.(45)
-        qn = imlnmnn + np.einsum("ba, na->bn", self.bvec, r, optimize=True)[np.newaxis,:,:] # R1_Eq.(47)
-        T = np.einsum("kbmn, kbn->kbmn", self.mmn, qn/mnn, optimize=True)  # R1_Eq.(48,51)
-
-        AR = (Rmn - np.conj(np.transpose(Rmn, axes=(0,1,3,2))))/2  # A[R] = (R-R^dagger)/2
-        ST = (T + np.conj(np.transpose(T, axes=(0,1,3,2))))/(2j)  # S[T] = (T+T^dagger)/2i
-        dw = 4/self.nk * np.einsum("b,kbmn->kmn", self.wb, AR - ST, optimize=True)  # R1_Eq.(52)
-        return dw
+        qn = imlnmnn + np.einsum("ba, na->bn", self.bvec, r, optimize=True)[None, :, :]
+        # Eq. (52): A[R] - S[T] = A[R + iT]. Sum over b before taking
+        # the anti-Hermitian part, without forming a separate R and T.
+        weights = self.wb[None, :, None] * (mnn.conj() + 1j * (qn / mnn))
+        x = np.einsum("kbmn,kbn->kmn", self.mmn, weights)
+        return (2 / self.nk) * (x - x.conj().swapaxes(1, 2))
 
     def _assert_nonzero_mnn(self, mnn, context):
         """Raise if some M_nn is zero (its logarithm is needed)."""
