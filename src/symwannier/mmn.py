@@ -310,9 +310,9 @@ class Mmn:
                     print(ikbi_eq)
 
                 if lk["conj_b"]:
-                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], np.conj(d), optimize=True) * lk["factor"]
-                else:
-                    mmn[il,jb,:,:] = np.einsum("mn,np->mp", self.mmn_irr[iki,ibi,:,:], d, optimize=True) * lk["factor"]
+                    d = np.conj(d)
+                np.matmul(self.mmn_irr[iki, ibi], d, out=mmn[il, jb])
+                mmn[il, jb] *= lk["factor"]
                 if lk["conj_f"]:
                     mmn[il,jb,:,:] = np.conj(mmn[il,jb,:,:])
                 mmn[il,jb,:,:] *= lk["phase"]
