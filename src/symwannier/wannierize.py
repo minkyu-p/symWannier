@@ -690,16 +690,24 @@ class Wannierize:
         """Write the output files and the timing."""
         _section("Output")
         with self.time.clock("output"):
+            # Share a single collective transform for this output pass only.
+            with self.time.clock("hr.dat"):
+                self.calc_irvec()
+                ham_r, fac = self.calc_ham_r()
+                self.write_hr(ham_r)
+            with self.time.clock("tb.dat"):
+                self.write_tb(ham_r, fac)
+            del fac
+            if not (self.win.bands_plot or self.write_hr_irr):
+                ham_r = None
             for name, write, wanted in (
-                    ("hr.dat", self.write_hr, True),
-                    ("tb.dat", self.write_tb, True),
                     ("wsvec.dat", self.write_wsvec, True),
-                    ("band", self.write_bands, self.win.bands_plot),
+                    ("band", lambda: self.write_bands(ham_r), self.win.bands_plot),
                     ("u.mat", self.write_u_matrices, self.win.write_u_matrices),
                     ("chk", self.write_chk, True),
                     ("centres.xyz", self.write_xyz, self.win.write_xyz),
                     # last: raises if H(R) is not symmetric
-                    ("hr_irr.h5", self.write_hr_irr_file, self.write_hr_irr),
+                    ("hr_irr.h5", lambda: self.write_hr_irr_file(ham_r), self.write_hr_irr),
                     ("json", self.write_json, True)):
                 if wanted:
                     with self.time.clock(name):
@@ -1618,21 +1626,23 @@ class Wannierize:
         """First line of the output files, as wannier90 writes it (TRIQS parses it)."""
         return " written {}\n".format(datetime.datetime.now().strftime('on %d%b%Y at %H:%M:%S'))
 
-    def write_hr(self):
-        self.calc_irvec()
-        ham_r, _ = self.calc_ham_r()
+    def write_hr(self, ham_r=None):
+        if ham_r is None:
+            self.calc_irvec()
+            ham_r, _ = self.calc_ham_r()
         if not self.kd.is_root:
             return
 
         with self._open_output(self.file_hr_dat) as fp:
             write_hr_file(fp, self._header(), ham_r, self.irvec, self.ndegen, self.prec)
 
-    def write_hr_irr_file(self):
+    def write_hr_irr_file(self, ham_r=None):
         """Write prefix_hr_irr.h5 (docs/hr_irr_format.md); raises if H(R) is not
         symmetric to hr_irr.TOL eV."""
         from symwannier import hr_irr
-        self.calc_irvec()
-        ham_r, _ = self.calc_ham_r()
+        if ham_r is None:
+            self.calc_irvec()
+            ham_r, _ = self.calc_ham_r()
         if not self.kd.is_root:
             return
         Rmat, Rshift, pos = self.amn.projection_sym_mat()
@@ -1701,7 +1711,7 @@ class Wannierize:
                         fp.write("{:5d}{:5d}{:5d}\n".format(*t))
                     pos += ndeg[ir, i, j]
 
-    def write_bands(self):
+    def write_bands(self, ham_r=None):
         """Write the bands along kpoint_path as wannier90's bands_plot (gnuplot
         format): prefix_band.dat, .kpt, .labelinfo.dat and .gnu. Collective under MPI.
         """
@@ -1713,8 +1723,9 @@ class Wannierize:
                              win.bands_plot_format)
         if win.bands_plot_project is not None:
             self.log.warning("bands_plot_project is not supported; the bands are written without projections")
-        self.calc_irvec()
-        ham_r, _ = self.calc_ham_r()
+        if ham_r is None:
+            self.calc_irvec()
+            ham_r, _ = self.calc_ham_r()
         if not self.kd.is_root:
             return
 
@@ -1790,9 +1801,10 @@ class Wannierize:
         self.log.info("bands along kpoint_path: %d k-points (use_ws_distance = %s)",
                       len(xval), how)
 
-    def write_tb(self):
-        self.calc_irvec()
-        ham_r, fac = self.calc_ham_r()
+    def write_tb(self, ham_r=None, fac=None):
+        if ham_r is None or fac is None:
+            self.calc_irvec()
+            ham_r, fac = self.calc_ham_r()
 
         mnn = np.einsum("kbnn->kbn", self.mmn, optimize=True)
         imlnmnn = self._imln_mnn(mnn)

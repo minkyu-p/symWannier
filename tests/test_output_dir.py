@@ -366,3 +366,21 @@ def test_the_output_is_not_moved_from_the_input_directory(tmp_path, copy_inputs,
     monkeypatch.chdir(tmp_path / "sub")
     assert _move_previous_output("..", "../diamond") is None          # holds the inputs and cwd
     assert (tmp_path / "diamond.win").exists() and (tmp_path / "empty").is_dir()
+
+
+def test_one_hamiltonian_transform_per_output_pass(run_wannier, monkeypatch):
+    transform = Wannierize.calc_ham_r
+    calls = []
+
+    def counted(self):
+        calls.append(self)
+        return transform(self)
+
+    monkeypatch.setattr(Wannierize, "calc_ham_r", counted)
+    wann, workdir = run_wannier("diamond", lsite_sym=True)
+    assert calls == [wann]
+    # No persistent cache across runs or direct calls to the writers.
+    monkeypatch.chdir(workdir)
+    wann.write_hr()
+    wann.write_tb()
+    assert calls == [wann] * 3
