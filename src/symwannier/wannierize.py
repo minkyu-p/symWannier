@@ -1165,11 +1165,13 @@ class Wannierize:
     def _parabolic_step(self, d, omega, slope):
         """wannier90's line search: Omega at a trial step, then the minimum of the
         parabola through Omega(0), its slope and that value. Returns
-        (omega, umat, mmn, step) of the best point found, or None."""
+        (omega, umat, mmn, step) of the best point found, or None.
+        On success leave the spread caches at the returned point."""
         eig = np.linalg.eigh(1j * d)
         a_t = self._trial_step
         u_t = self.Umat @ self._exp_from_eigh(eig, a_t)
         om_t, m_t = self._parabolic_trial(u_t)
+        trial_cached = m_t is not None
         curv = 2 * (om_t - omega - slope * a_t) / a_t**2
         if curv > 0:
             a = -slope / curv
@@ -1177,9 +1179,12 @@ class Wannierize:
             if om < min(omega, om_t):
                 self._trial_step = a
                 return om, u, m, a
-        if om_t < omega and m_t is None:
-            # Test the actual overlaps before committing to the trial step.
-            m_t = self.update_Mmn_by_Umat(self.mmn1, u_t)
+            # The rejected interpolation displaced even a full trial's cache.
+            trial_cached = False
+        if om_t < omega and not trial_cached:
+            # Verify a diagonal-only estimate or restore the earlier full trial.
+            if m_t is None:
+                m_t = self.update_Mmn_by_Umat(self.mmn1, u_t)
             om_t = self.calc_omega(m_t)
         if om_t < omega:
             return om_t, u_t, m_t, a_t
@@ -1321,8 +1326,7 @@ class Wannierize:
             return omega
         omega_new, self.Umat, self.mmn, a = step
         self.log.debug(f"update_mmn ({self.minimizer}): step {a:.4g}, omega={omega_new:.8f}")
-        # refresh the caches of calc_dw and calc_omega_detail at the accepted point
-        omega_new = self.calc_omega(self.mmn)
+        # Both line searches leave calc_dw and calc_omega_detail ready at this point.
         self._lbfgs_last = (a * d, g)
         return omega_new
 

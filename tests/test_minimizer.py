@@ -224,3 +224,86 @@ def test_trial_rechecked_before_acceptance(tmp_path, copy_inputs, monkeypatch):
     full = wann.update_Mmn_by_Umat(wann.mmn1, wann.Umat)
     assert value == pytest.approx(wann.calc_omega(full), abs=1e-12)
     np.testing.assert_allclose(gradient, wann.calc_dw(), atol=1e-13, rtol=0)
+
+
+def _check_step_cache(wann, omega):
+    """Compare the state used by the next iteration with a fresh full evaluation."""
+    centres, spreads = wann.r.copy(), wann.spreads.copy()
+    gradient = wann.calc_dw()
+    parts = wann.calc_omega_detail(wann.mmn)
+    full = wann.update_Mmn_by_Umat(wann.mmn1, wann.Umat)
+    np.testing.assert_allclose(wann.mmn, full, atol=1e-13, rtol=0)
+    assert omega == pytest.approx(wann.calc_omega(full), abs=1e-12)
+    np.testing.assert_allclose(centres, wann.r, atol=1e-13, rtol=0)
+    np.testing.assert_allclose(spreads, wann.spreads, atol=1e-13, rtol=0)
+    np.testing.assert_allclose(gradient, wann.calc_dw(), atol=1e-13, rtol=0)
+    np.testing.assert_allclose(parts, wann.calc_omega_detail(full), atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("method", ["cg", "sd", "lbfgs"])
+def test_reuse_accepted_omega(tmp_path, copy_inputs, monkeypatch, method):
+    wann = _ready("diamond", tmp_path, copy_inputs, minimizer=method)
+    omega = wann.calc_omega(wann.mmn)
+    evaluate = wann.calc_omega
+    calls = []
+
+    def counted(mmn):
+        calls.append(mmn)
+        return evaluate(mmn)
+
+    monkeypatch.setattr(wann, "calc_omega", counted)
+    # Exercise backtracking for SD and the second (Armijo) step for L-BFGS.
+    if method == "sd":
+        wann._trial_step = 1000.
+    for _ in range(2):
+        calls.clear()
+        value = wann.update_mmn(wann.calc_dw(), omega)
+        assert value < omega
+        assert calls[-1] is wann.mmn
+        assert sum(m is wann.mmn for m in calls) == 1
+        _check_step_cache(wann, value)
+        omega = value
+
+
+def test_rejected_interpolation_restores_full_trial(tmp_path, copy_inputs, monkeypatch):
+    """A full trial (MPI or near the cut) may win after a later evaluation."""
+    wann = _ready("diamond", tmp_path, copy_inputs)
+    omega = wann.calc_omega(wann.mmn)
+    dw = wann.calc_dw()
+    along = wann._omega_along
+    trials = []
+
+    def full_trial(u):
+        m = wann.update_Mmn_by_Umat(wann.mmn1, u)
+        trials.append(m)
+        return wann.calc_omega(m), m
+
+    def uphill(d, a, eig):
+        # Leave the cache at a different point and force rejection.
+        value, u, m = along(d, -1., eig)
+        trials.append(m)
+        return value, u, m
+
+    monkeypatch.setattr(wann, "_parabolic_trial", full_trial)
+    monkeypatch.setattr(wann, "_omega_along", uphill)
+    value = wann.update_mmn(dw, omega)
+    assert value < omega
+    assert len(trials) == 2
+    assert wann.mmn is trials[0]
+    _check_step_cache(wann, value)
+
+
+def test_failed_search_restores_initial_cache(tmp_path, copy_inputs, monkeypatch):
+    wann = _ready("diamond", tmp_path, copy_inputs)
+    omega = wann.calc_omega(wann.mmn)
+    initial = wann.Umat.copy()
+
+    def failed(d, omega, slope):
+        wann._omega_along(d, 1.)
+        return None
+
+    monkeypatch.setattr(wann, "_parabolic_step", failed)
+    assert wann.update_mmn(wann.calc_dw(), omega) == omega
+    assert wann._stalled
+    np.testing.assert_array_equal(wann.Umat, initial)
+    _check_step_cache(wann, omega)
