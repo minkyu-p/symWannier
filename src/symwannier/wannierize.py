@@ -1141,23 +1141,35 @@ class Wannierize:
         mmn = self.update_Mmn_by_Umat(self.mmn1, umat)
         return self.calc_omega(mmn), umat, mmn
 
+    def _parabolic_trial(self, umat):
+        """Return the trial spread and, if already computed, the full overlaps."""
+        if self.kd.serial:
+            # Only the diagonal enters Omega. Under MPI, deferring the full
+            # overlap could require a second exchange of the neighbours.
+            left = umat.conj().swapaxes(1, 2)[:, None] @ self.mmn1
+            diagonal = np.einsum("kbnp,kbpn->kbn", left, self._kb_plan.fetch(umat))
+            del left
+            if not np.any(diagonal == 0):
+                omega = self._omega_from_diagonal(diagonal)
+                # Different rounding in the full product can change Im log
+                # by 2 pi. Use the same cut relative to the guide as Variational.
+                phase = self._cached_imlnmnn
+                if self.guide_centres is not None:
+                    phase = phase + np.einsum("ba,na->bn", self.bvec, self.guide_centres, optimize=True)[None]
+                if np.all(np.pi - np.abs(phase) >= 1e-6):
+                    return omega, None
+
+        mmn = self.update_Mmn_by_Umat(self.mmn1, umat)
+        return self.calc_omega(mmn), mmn
+
     def _parabolic_step(self, d, omega, slope):
         """wannier90's line search: Omega at a trial step, then the minimum of the
         parabola through Omega(0), its slope and that value. Returns
         (omega, umat, mmn, step) of the best point found, or None."""
         eig = np.linalg.eigh(1j * d)
         a_t = self._trial_step
-        if self.kd.serial:
-            # Only the diagonal enters the trial spread. Defer the full
-            # overlap until acceptance, unless that could repeat an MPI fetch.
-            u_t = self.Umat @ self._exp_from_eigh(eig, a_t)
-            left = u_t.conj().swapaxes(1, 2)[:, None] @ self.mmn1
-            diagonal = np.einsum("kbnp,kbpn->kbn", left, self._kb_plan.fetch(u_t))
-            del left
-            om_t = self._omega_from_diagonal(diagonal)
-            m_t = None
-        else:
-            om_t, u_t, m_t = self._omega_along(d, a_t, eig)
+        u_t = self.Umat @ self._exp_from_eigh(eig, a_t)
+        om_t, m_t = self._parabolic_trial(u_t)
         curv = 2 * (om_t - omega - slope * a_t) / a_t**2
         if curv > 0:
             a = -slope / curv
@@ -1165,9 +1177,11 @@ class Wannierize:
             if om < min(omega, om_t):
                 self._trial_step = a
                 return om, u, m, a
+        if om_t < omega and m_t is None:
+            # Test the actual overlaps before committing to the trial step.
+            m_t = self.update_Mmn_by_Umat(self.mmn1, u_t)
+            om_t = self.calc_omega(m_t)
         if om_t < omega:
-            if m_t is None:
-                m_t = self.update_Mmn_by_Umat(self.mmn1, u_t)
             return om_t, u_t, m_t, a_t
         a = a_t
         for _ in range(30):

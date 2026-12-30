@@ -160,3 +160,67 @@ def test_accepted_trial_recovers_full_overlap(tmp_path, copy_inputs):
     assert value == pytest.approx(omega, abs=1e-12)
     np.testing.assert_allclose(umat, u, atol=1e-13)
     np.testing.assert_allclose(mmn, m, atol=1e-13)
+
+
+@pytest.mark.parametrize("guided", [False, True])
+def test_trial_at_log_cut_uses_full_overlap(tmp_path, copy_inputs, monkeypatch, guided):
+    """Roundoff in just one of two opposite links can shift Im log by 2 pi."""
+    wann = _ready("H", tmp_path, copy_inputs)
+    wann.Umat[:] = 1
+    b = wann.bvec[0]
+    opposite = np.argmin(np.linalg.norm(wann.bvec + b, axis=1))
+    wann.guide_centres = (b / (b @ b))[None] if guided else None
+    phase = np.exp(-1j * (wann.bvec @ wann.guide_centres.T)) if guided else 1.
+    # At step one the two phases are on opposite sides of the cut, relative
+    # to the guide. Construct the starting overlaps by undoing that step.
+    target = np.ones_like(wann.mmn1)
+    target[:, 0] = -1 + 1e-14j
+    target[:, opposite] = -1 - 1e-14j
+    target *= np.asarray(phase).reshape(1, -1, 1, 1)
+    d = np.zeros_like(wann.Umat)
+    d[0] = 0.25j
+    wann.mmn1 = wann.update_Mmn_by_Umat(target, np.exp(-d))
+    wann.mmn = wann.mmn1.copy()
+    omega = wann.calc_omega(wann.mmn)
+    slope = -wann._ip(wann.calc_dw(), d)
+    expected = wann._omega_along(d, 1.)[0]
+    assert expected < omega
+
+    # Model the diagonal contraction rounding to the other side. Do not
+    # depend on the summation order of a particular BLAS implementation.
+    evaluate = wann._omega_from_diagonal
+
+    def rounded(diagonal):
+        monkeypatch.setattr(wann, "_omega_from_diagonal", evaluate)
+        diagonal = diagonal.copy()
+        diagonal[:, opposite] = target[:, opposite, :, 0] * (1 - 2e-14j)
+        return evaluate(diagonal)
+
+    monkeypatch.setattr(wann, "_omega_from_diagonal", rounded)
+    value, u, m, step = wann._parabolic_step(d, omega, slope)
+    assert value == pytest.approx(expected, abs=1e-12)
+    np.testing.assert_allclose(m, wann.update_Mmn_by_Umat(wann.mmn1, u), atol=1e-13, rtol=0)
+    assert value == pytest.approx(wann.calc_omega(m), abs=1e-12)
+
+
+def test_trial_rechecked_before_acceptance(tmp_path, copy_inputs, monkeypatch):
+    """An optimistic estimate must not let a non-decreasing step through."""
+    wann = _ready("diamond", tmp_path, copy_inputs)
+    omega = wann.calc_omega(wann.mmn)
+    dw = wann.calc_dw()
+    wann._trial_step = 1000.
+    assert wann._omega_along(dw, wann._trial_step)[0] > omega
+    evaluate = wann._omega_from_diagonal
+
+    def underestimate(diagonal):
+        monkeypatch.setattr(wann, "_omega_from_diagonal", evaluate)
+        evaluate(diagonal)
+        return omega - 1.
+
+    monkeypatch.setattr(wann, "_omega_from_diagonal", underestimate)
+    value = wann.update_mmn(dw, omega)
+    assert value < omega
+    gradient = wann.calc_dw()
+    full = wann.update_Mmn_by_Umat(wann.mmn1, wann.Umat)
+    assert value == pytest.approx(wann.calc_omega(full), abs=1e-12)
+    np.testing.assert_allclose(gradient, wann.calc_dw(), atol=1e-13, rtol=0)
